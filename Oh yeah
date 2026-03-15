@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>City Smasher Sandbox</title>
+    <!-- We use Matter.js for the heavy lifting of 2D physics -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <style>
+        :root {
+            --primary: #0ea5e9;
+            --bg-color: #0f172a;
+            --panel-bg: rgba(30, 41, 59, 0.85);
+            --text-light: #f8fafc;
+        }
+
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: var(--bg-color);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none; /* Prevent scrolling on mobile */
+        }
+
+        /* Canvas Container */
+        #game-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        /* UI Overlay */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            pointer-events: none; /* Let clicks pass through to the canvas */
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+
+        /* Top Panel */
+        .panel {
+            background: var(--panel-bg);
+            padding: 15px 25px;
+            border-radius: 12px;
+            pointer-events: auto; /* Re-enable clicks for the UI */
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: var(--text-light);
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            max-width: 600px;
+            margin: 0 auto;
+            text-align: center;
+        }
+
+        h1 {
+            margin: 0 0 10px 0;
+            font-size: 1.5rem;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            color: #38bdf8;
+        }
+
+        p {
+            margin: 0 0 15px 0;
+            font-size: 0.9rem;
+            color: #cbd5e1;
+        }
+
+        /* Controls */
+        .controls-group {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            flex-wrap: wrap;
+            margin-bottom: 15px;
+        }
+
+        button, .tool-btn {
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: white;
+            padding: 10px 15px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: all 0.2s ease;
+            font-size: 0.9rem;
+        }
+
+        button:hover, .tool-btn:hover {
+            background: rgba(255, 255, 255, 0.2);
+            transform: translateY(-2px);
+        }
+
+        button:active {
+            transform: translateY(0);
+        }
+
+        /* Radio button styling for tools */
+        input[type="radio"] {
+            display: none;
+        }
+
+        input[type="radio"]:checked + .tool-btn {
+            background: var(--primary);
+            border-color: #7dd3fc;
+            box-shadow: 0 0 10px rgba(14, 165, 233, 0.5);
+        }
+
+        .primary-btn {
+            background: #e11d48;
+            border-color: #fda4af;
+        }
+        
+        .primary-btn:hover {
+            background: #be123c;
+        }
+
+        /* Bottom stats */
+        #stats {
+            align-self: flex-start;
+            background: var(--panel-bg);
+            padding: 8px 15px;
+            border-radius: 8px;
+            font-family: monospace;
+            font-size: 0.9rem;
+            color: #94a3b8;
+            pointer-events: auto;
+        }
+
+    </style>
+</head>
+<body>
+
+    <div id="game-container"></div>
+
+    <div id="ui-layer">
+        <div class="panel">
+            <h1>City Smasher</h1>
+            <p>Destroy everything. Mess around. Have fun.</p>
+            
+            <div class="controls-group">
+                <label>
+                    <input type="radio" name="tool" value="grab" checked onchange="setTool(this.value)">
+                    <div class="tool-btn">🖐️ Grab & Throw</div>
+                </label>
+                <label>
+                    <input type="radio" name="tool" value="bomb" onchange="setTool(this.value)">
+                    <div class="tool-btn">💣 Bomb</div>
+                </label>
+                <label>
+                    <input type="radio" name="tool" value="blackhole" onchange="setTool(this.value)">
+                    <div class="tool-btn">🌌 Black Hole</div>
+                </label>
+            </div>
+
+            <div class="controls-group">
+                <button onclick="buildCity()">🏙️ Rebuild City</button>
+                <button onclick="spawnBoulders()">🪨 Rain Boulders</button>
+                <button onclick="toggleGravity()">🔄 Toggle Gravity</button>
+                <button class="primary-btn" onclick="clearWorld()">🗑️ Clear All</button>
+            </div>
+        </div>
+
+        <div id="stats">Objects: 0</div>
+    </div>
+
+    <script>
+        // --- PHYSICS ENGINE SETUP ---
+        // Aliases for Matter.js modules
+        const Engine = Matter.Engine,
+              Render = Matter.Render,
+              Runner = Matter.Runner,
+              World = Matter.World,
+              Bodies = Matter.Bodies,
+              Body = Matter.Body,
+              Composite = Matter.Composite,
+              Composites = Matter.Composites,
+              Mouse = Matter.Mouse,
+              MouseConstraint = Matter.MouseConstraint,
+              Events = Matter.Events,
+              Vector = Matter.Vector;
+
+        // Create engine
+        const engine = Engine.create();
+        const world = engine.world;
+
+        // Create renderer
+        const container = document.getElementById('game-container');
+        const render = Render.create({
+            element: container,
+            engine: engine,
+            options: {
+                width: window.innerWidth,
+                height: window.innerHeight,
+                background: '#0f172a',
+                wireframes: false, // Set to false to see colors
+                showAngleIndicator: false
+            }
+        });
+
+        Render.run(render);
+
+        // Create runner
+        const runner = Runner.create();
+        Runner.run(runner, engine);
+
+        // --- GAME STATE ---
+        let currentTool = 'grab';
+        let gravityEnabled = true;
+        let ground;
+        let walls = [];
+        let mousePos = { x: 0, y: 0 };
+        let isMouseDown = false;
+        let explosions = []; // Array to hold visual explosion rings
+
+        // Colors for blocks
+        const colors = ['#f43f5e', '#ec4899', '#d946ef', '#a855f7', '#8b5cf6', '#6366f1', '#3b82f6', '#0ea5e9', '#06b6d4', '#14b8a6', '#10b981', '#22c55e'];
+
+        // --- MOUSE INTERACTION ---
+        const mouse = Mouse.create(render.canvas);
+        const mouseConstraint = MouseConstraint.create(engine, {
+            mouse: mouse,
+            constraint: {
+                stiffness: 0.2,
+                render: { visible: false }
+            }
+        });
+        Composite.add(world, mouseConstraint);
+        render.mouse = mouse;
+
+        // Track mouse position and state globally
+        Events.on(mouseConstraint, 'mousemove', function(event) {
+            mousePos = event.mouse.position;
+        });
+
+        Events.on(mouseConstraint, 'mousedown', function(event) {
+            isMouseDown = true;
+            mousePos = event.mouse.position;
+
+            if (currentTool === 'bomb') {
+                triggerExplosion(mousePos.x, mousePos.y);
+            }
+        });
+
+        Events.on(mouseConstraint, 'mouseup', function(event) {
+            isMouseDown = false;
+        });
+
+        // Dynamic tools logic applied every frame
+        Events.on(engine, 'beforeUpdate', function() {
+            // Update stats
+            document.getElementById('stats').innerText = `Objects: ${Composite.allBodies(world).length}`;
+
+            // Black hole logic
+            if (currentTool === 'blackhole' && isMouseDown) {
+                const bodies = Composite.allBodies(world);
+                bodies.forEach(body => {
+                    if (!body.isStatic) {
+                        // Calculate vector from body to mouse
+                        const dx = mousePos.x - body.position.x;
+                        const dy = mousePos.y - body.position.y;
+                        const dist = Math.sqrt(dx * dx + dy * dy);
+                        
+                        // Apply gravity towards mouse if within range
+                        if (dist > 10 && dist < 1200) {
+                            // Force is stronger the closer it is (inverse square roughly)
+                            const forceMag = (0.001 * body.mass) / (dist * 0.1);
+                            Body.applyForce(body, body.position, {
+                                x: (dx / dist) * forceMag,
+                                y: (dy / dist) * forceMag
+                            });
+                        }
+                    }
+                });
+            }
+        });
+
+        // Custom rendering for explosions and tools
+        Events.on(render, 'afterRender', function() {
+            const context = render.context;
+
+            // Draw Black Hole effect
+            if (currentTool === 'blackhole' && isMouseDown) {
+                context.beginPath();
+                context.arc(mousePos.x, mousePos.y, 30 + Math.random() * 10, 0, 2 * Math.PI);
+                context.fillStyle = 'rgba(0, 0, 0, 0.8)';
+                context.shadowColor = '#a855f7';
+                context.shadowBlur = 30;
+                context.fill();
+                context.shadowBlur = 0; // reset
+            }
+
+            // Draw Explosions
+            for (let i = explosions.length - 1; i >= 0; i--) {
+                let exp = explosions[i];
+                exp.radius += 15; // expand ring
+                exp.opacity -= 0.05; // fade out
+
+                if (exp.opacity <= 0) {
+                    explosions.splice(i, 1);
+                    continue;
+                }
+
+                context.beginPath();
+                context.arc(exp.x, exp.y, exp.radius, 0, 2 * Math.PI);
+                context.lineWidth = 5;
+                context.strokeStyle = `rgba(239, 68, 68, ${exp.opacity})`; // Red/orange ring
+                context.stroke();
+            }
+        });
+
+
+        // --- GAME FUNCTIONS ---
+
+        function setTool(tool) {
+            currentTool = tool;
+            
+            // Disable grabbing if not using the grab tool so clicks pass to the canvas easily
+            if (tool === 'grab') {
+                mouseConstraint.collisionFilter.mask = 0xFFFFFFFF; // Collide with everything
+            } else {
+                mouseConstraint.collisionFilter.mask = 0x00000000; // Collide with nothing
+            }
+        }
+
+        function triggerExplosion(x, y) {
+            const explosionRadius = 350;
+            const explosionForce = 0.15; // Massive force
+
+            // Add visual effect
+            explosions.push({ x: x, y: y, radius: 10, opacity: 1 });
+
+            // Apply physics forces
+            const bodies = Composite.allBodies(world);
+            bodies.forEach(body => {
+                if (body.isStatic) return;
+
+                const dx = body.position.x - x;
+                const dy = body.position.y - y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+
+                if (dist < explosionRadius && dist > 0) {
+                    // Force decays with distance
+                    const forceMultiplier = explosionForce * (1 - (dist / explosionRadius));
+                    const force = {
+                        x: (dx / dist) * forceMultiplier * body.mass,
+                        y: (dy / dist) * forceMultiplier * body.mass
+                    };
+                    Body.applyForce(body, body.position, force);
+                }
+            });
+        }
+
+        function toggleGravity() {
+            gravityEnabled = !gravityEnabled;
+            engine.world.gravity.y = gravityEnabled ? 1 : 0;
+            
+            // Wake up all bodies so they float if gravity turns off
+            if (!gravityEnabled) {
+                Composite.allBodies(world).forEach(body => {
+                    Body.setAwake(body, true);
+                });
+            }
+        }
+
+        function clearWorld() {
+            // Keep ground and walls, remove everything else
+            const bodiesToRemove = Composite.allBodies(world).filter(b => !b.isStatic);
+            Composite.remove(world, bodiesToRemove);
+        }
+
+        function getRandomColor() {
+            return colors[Math.floor(Math.random() * colors.length)];
+        }
+
+        function buildCity() {
+            clearWorld();
+            
+            const width = window.innerWidth;
+            const height = window.innerHeight;
+            const groundY = height - 50;
+
+            const buildingWidth = 50;
+            const padding = 10;
+            const startX = width * 0.1;
+            const endX = width * 0.9;
+            
+            // Build a row of structures
+            for (let x = startX; x < endX; x += buildingWidth * 2) {
+                
+                // Randomly decide structure type
+                const type = Math.random();
+                
+                if (type < 0.4) {
+                    // Tall Tower
+                    const rows = 10 + Math.floor(Math.random() * 8);
+                    const tower = Composites.stack(x, groundY - (rows * 30), 2, rows, 0, 0, function(x, y) {
+                        return Bodies.rectangle(x, y, 25, 30, { 
+                            render: { fillStyle: getRandomColor(), strokeStyle: '#000', lineWidth: 1 },
+                            density: 0.05
+                        });
+                    });
+                    Composite.add(world, tower);
+
+                } else if (type < 0.8) {
+                    // Pyramid
+                    const rows = 6 + Math.floor(Math.random() * 4);
+                    const pyramid = Composites.pyramid(x, groundY - (rows * 30), rows, rows, 0, 0, function(x, y) {
+                        return Bodies.polygon(x, y, 4, 20, { 
+                            render: { fillStyle: getRandomColor() }
+                        });
+                    });
+                    Composite.add(world, pyramid);
+                } else {
+                    // Giant Block
+                    const size = 60 + Math.random() * 40;
+                    const block = Bodies.rectangle(x + size/2, groundY - size/2, size, size, {
+                         render: { fillStyle: '#fbbf24' },
+                         density: 0.1
+                    });
+                    Composite.add(world, block);
+                }
+            }
+
+            // Add some dominoes at the edges
+            const dominoes = Composites.stack(width * 0.05, groundY - 100, 10, 1, 15, 0, function(x, y) {
+                return Bodies.rectangle(x, y, 10, 80, { render: { fillStyle: '#e2e8f0' } });
+            });
+            Composite.add(world, dominoes);
+        }
+
+        function spawnBoulders() {
+            const width = window.innerWidth;
+            for(let i=0; i < 15; i++) {
+                setTimeout(() => {
+                    const radius = 20 + Math.random() * 30;
+                    const x = width * 0.1 + Math.random() * (width * 0.8);
+                    const y = -100; // Start offscreen top
+                    
+                    const boulder = Bodies.circle(x, y, radius, {
+                        density: 0.8, // Very heavy
+                        restitution: 0.2, // Bouncy
+                        render: { fillStyle: '#475569' } // Dark gray
+                    });
+                    
+                    // Give it some initial downward velocity
+                    Body.setVelocity(boulder, { x: (Math.random() - 0.5) * 10, y: 15 });
+                    
+                    Composite.add(world, boulder);
+                }, i * 150); // Stagger the spawns
+            }
+        }
+
+        function createBoundaries() {
+            // Remove old walls if they exist
+            if (ground) Composite.remove(world, ground);
+            if (walls.length > 0) Composite.remove(world, walls);
+
+            const width = window.innerWidth;
+            const height = window.innerHeight;
+            const wallThickness = 100;
+
+            // Ground
+            ground = Bodies.rectangle(width / 2, height + wallThickness/2 - 50, width * 2, wallThickness, { 
+                isStatic: true,
+                render: { fillStyle: '#1e293b' }
+            });
+
+            // Invisible side walls to keep things mostly on screen (optional, removed for more freedom)
+            // Left open so things can fly off!
+
+            Composite.add(world, [ground]);
+        }
+
+        // --- INITIALIZATION AND RESIZING ---
+
+        window.addEventListener('resize', () => {
+            render.canvas.width = window.innerWidth;
+            render.canvas.height = window.innerHeight;
+            render.options.width = window.innerWidth;
+            render.options.height = window.innerHeight;
+            createBoundaries();
+        });
+
+        // Setup the initial world
+        createBoundaries();
+        buildCity();
+
+        // Ensure the correct tool logic is applied on start
+        setTool('grab');
+
+    </script>
+</body>
+</html>
